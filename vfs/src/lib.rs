@@ -188,6 +188,7 @@ impl Handles {
 struct Backend {
     client: mcp::Client,
     cache: Cache,
+    request_timeout: Duration,
 }
 
 /// A frozen MCP namespace with live clients, cached resource reads and open handles.
@@ -222,17 +223,9 @@ impl Vfs {
             None
         };
         let (tree, sessions) = session::start_servers(servers, helper, options).await?;
-        let backends = sessions
-            .0
-            .iter()
-            .map(|service| Backend {
-                client: service.peer().clone(),
-                cache: service.service().clone(),
-            })
-            .collect();
         let vfs = Self {
             tree,
-            backends,
+            backends: sessions.backends(),
             handles: Mutex::default(),
             open_budget,
             next: AtomicU64::new(1),
@@ -345,7 +338,7 @@ impl Vfs {
                 let backend = &self.backends[node.server];
                 let data = backend
                     .cache
-                    .read(&backend.client, resource)
+                    .read(&backend.client, resource, backend.request_timeout)
                     .await
                     .map_err(|e| {
                         eprintln!("mcpfs: resources/read: {e:#}");
@@ -498,7 +491,13 @@ impl Vfs {
             return Err(FsError::NotTool);
         };
         let backend = &self.backends[node.server];
-        let result = mcp::call(&backend.client, &tool.name, arguments).await;
+        let result = mcp::call(
+            &backend.client,
+            &tool.name,
+            arguments,
+            backend.request_timeout,
+        )
+        .await;
         // A failed tool call may also have changed remote state.
         backend.cache.clear();
         Ok(result.unwrap_or_else(|error| ToolOutput {
@@ -610,6 +609,8 @@ mod tests {
             "--server",
             "healthy",
             "stdio://",
+            "--request-timeout",
+            "23",
             "--command",
             "python3",
         ]
@@ -624,6 +625,8 @@ mod tests {
         let (vfs, sessions) = Vfs::connect(servers, Path::new("mcpfs"), None, options)
             .await
             .expect("partial mount should succeed with one healthy server");
+        assert_eq!(vfs.backends.len(), 1);
+        assert_eq!(vfs.backends[0].request_timeout, Duration::from_secs(23));
 
         // Degraded server directory contains a read-only error.txt with root cause.
         let broken_dir = lookup_path(&vfs, "broken").unwrap();

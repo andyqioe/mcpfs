@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if (( $# < 2 )); then
-  echo 'usage: mount SERVER_URI MOUNTPOINT [--resource URI]... [-- PROGRAM ARG...]' >&2
-  echo '       mount MOUNTPOINT --server NAME URI [OPTIONS...] [--server NAME URI ...]' >&2
+  echo 'usage: mount SERVER_URI MOUNTPOINT [--resource URI]... [--request-timeout SECONDS] [-- PROGRAM ARG...]' >&2
+  echo '       mount MOUNTPOINT [--allow-partial-mount] --server NAME URI [OPTIONS...] [--server NAME URI ...]' >&2
   exit 2
 fi
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-if [[ $2 == --server ]]; then
+if [[ $2 == --server || $2 == --allow-partial-mount ]]; then
   mkdir -p -- "$1"
 else
   mkdir -p -- "$2"

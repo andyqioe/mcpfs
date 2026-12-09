@@ -2,12 +2,13 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use crate::{mcp, tree};
+use crate::{Backend, mcp, tree};
 
 const LEGACY_TOKEN_ENV: &str = "MCPFS_BEARER_TOKEN";
 const ALLOW_PARTIAL_MOUNT: &str = "--allow-partial-mount";
@@ -22,6 +23,7 @@ pub struct Server {
     uri: String,
     resources: Vec<String>,
     token_env: Option<String>,
+    request_timeout: Option<Duration>,
     command: Vec<OsString>,
 }
 
@@ -34,6 +36,7 @@ impl Server {
             uri,
             resources: Vec::new(),
             token_env: None,
+            request_timeout: None,
             command: Vec::new(),
         };
         while !options.is_empty() {
@@ -59,6 +62,19 @@ impl Server {
                         "invalid bearer token environment variable name"
                     );
                     server.token_env = Some(env.into());
+                    options = tail;
+                }
+                [flag, value, tail @ ..] if flag == "--request-timeout" => {
+                    ensure!(
+                        server.request_timeout.is_none(),
+                        "duplicate --request-timeout"
+                    );
+                    let seconds = value
+                        .to_str()
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .filter(|&seconds| seconds > 0)
+                        .context("--request-timeout expects a positive number of seconds")?;
+                    server.request_timeout = Some(Duration::from_secs(seconds.into()));
                     options = tail;
                 }
                 [flag, command @ ..] if flag == command_flag => {
@@ -92,6 +108,10 @@ impl Server {
             }
         }
         Ok(server)
+    }
+
+    fn request_timeout(&self) -> Duration {
+        self.request_timeout.unwrap_or(mcp::REQUEST_TIMEOUT)
     }
 
     fn bearer_token(&self) -> Result<Option<String>> {
@@ -184,6 +204,11 @@ struct StartupFailure {
     service: Option<Box<mcp::Session>>,
 }
 
+struct ActiveServer {
+    service: mcp::Session,
+    request_timeout: Duration,
+}
+
 async fn start_server(
     server: Server,
     token: Option<String>,
@@ -191,7 +216,7 @@ async fn start_server(
     mut cancelled: watch::Receiver<()>,
     helper: &Path,
     paths: tree::Paths,
-) -> Result<(Option<String>, tree::Tree, mcp::Session), StartupFailure> {
+) -> Result<(Option<String>, tree::Tree, ActiveServer), StartupFailure> {
     let label = server.name.as_deref().unwrap_or("MCP server");
     let connect = mcp::connect(&server.uri, &server.command, token.as_deref(), token_envs);
     let service = tokio::select! {
@@ -216,7 +241,13 @@ async fn start_server(
         result = discover => result.with_context(|| format!("discovering {label}")),
     };
     match tree {
-        Ok(tree) => Ok((server.name, tree, service)),
+        Ok(tree) => {
+            let active = ActiveServer {
+                service,
+                request_timeout: server.request_timeout(),
+            };
+            Ok((server.name, tree, active))
+        }
         Err(error) => Err(StartupFailure {
             error,
             service: Some(Box::new(service)),
@@ -225,15 +256,26 @@ async fn start_server(
 }
 
 /// Keeps the MCP clients and their resource watchers alive for a mounted VFS.
-pub struct Sessions(pub(crate) Vec<mcp::Session>);
+pub struct Sessions(Vec<ActiveServer>);
 
 impl Sessions {
+    pub(crate) fn backends(&self) -> Vec<Backend> {
+        self.0
+            .iter()
+            .map(|active| Backend {
+                client: active.service.peer().clone(),
+                cache: active.service.service().clone(),
+                request_timeout: active.request_timeout,
+            })
+            .collect()
+    }
+
     pub async fn shutdown(self) -> Result<()> {
-        stop_servers(self.0).await
+        stop_servers(self.0.into_iter().map(|active| active.service)).await
     }
 }
 
-async fn stop_servers(services: Vec<mcp::Session>) -> Result<()> {
+async fn stop_servers(services: impl IntoIterator<Item = mcp::Session>) -> Result<()> {
     let mut pending = JoinSet::new();
     for service in services {
         pending.spawn(service.cancel());
@@ -316,7 +358,11 @@ pub(crate) async fn start_servers(
         }
     }
     if let Some(error) = failure {
-        incomplete.extend(started.into_iter().map(|(_, (_, _, service))| service));
+        incomplete.extend(
+            started
+                .into_iter()
+                .map(|(_, (_, _, active))| active.service),
+        );
         let _ = stop_servers(incomplete).await;
         return Err(error);
     }
@@ -378,13 +424,13 @@ pub(crate) async fn start_servers(
     });
     match tree {
         Ok(tree) => {
-            for service in &services {
-                mcp::watch_resources(service);
+            for active in &services {
+                mcp::watch_resources(&active.service);
             }
             Ok((tree, Sessions(services)))
         }
         Err(error) => {
-            let _ = stop_servers(services).await;
+            let _ = Sessions(services).shutdown().await;
             Err(error)
         }
     }
@@ -478,6 +524,61 @@ mod tests {
         assert_eq!(servers[0].name, None);
         assert_eq!(servers[0].resources, ["file://a"]);
         assert_eq!(servers[0].command, ["fixture"]);
+    }
+
+    #[test]
+    fn request_timeout_is_scoped_to_its_server() {
+        let args = [
+            "/mount",
+            "--server",
+            "slow",
+            "https://example.com/mcp",
+            "--request-timeout",
+            "120",
+            "--server",
+            "fast",
+            "https://example.com/mcp",
+        ]
+        .map(OsString::from);
+        let (_, servers, _) = parse_mount(&args).unwrap();
+        assert_eq!(servers[0].request_timeout(), Duration::from_secs(120));
+        assert_eq!(servers[1].request_timeout(), mcp::REQUEST_TIMEOUT);
+
+        let args = [
+            "stdio://",
+            "/mount",
+            "--request-timeout",
+            "30",
+            "--",
+            "fixture",
+        ];
+        let (_, servers, _) = parse_mount(&args.map(OsString::from)).unwrap();
+        assert_eq!(servers[0].request_timeout(), Duration::from_secs(30));
+        assert_eq!(servers[0].command, ["fixture"]);
+
+        for value in ["0", "-1", "1.5", "", "seconds", "4294967296"] {
+            let args = [
+                "https://example.com/mcp",
+                "/mount",
+                "--request-timeout",
+                value,
+            ];
+            let error = parse_mount(&args.map(OsString::from)).err().unwrap();
+            assert!(
+                error.to_string().contains("positive number of seconds"),
+                "{value}"
+            );
+        }
+        let args = [
+            "https://example.com/mcp",
+            "/mount",
+            "--request-timeout",
+            "1",
+            "--request-timeout",
+            "2",
+        ];
+        let error = parse_mount(&args.map(OsString::from)).err().unwrap();
+        assert!(error.to_string().contains("duplicate --request-timeout"));
     }
 
     #[test]
