@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import pty
+import signal
 import subprocess
 import sys
 import tempfile
@@ -352,6 +353,77 @@ def check_merged_catalog(root):
     assert (resources / "tools:shared").read_text() == "tools:1"
 
 
+def await_mount(path, proc):
+    deadline = time.monotonic() + 30
+    while not os.path.ismount(path):
+        if proc.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError(f"mount failed, daemon exit {proc.poll()}")
+        time.sleep(0.05)
+
+
+def list_children(pid):
+    """Each thread lists the children that it started, and any thread can start one."""
+    tasks = Path(f"/proc/{pid}/task").iterdir()
+    return [int(child) for task in tasks for child in (task / "children").read_text().split()]
+
+
+def is_running(pid):
+    """A killed process that waits for its parent to reap it does not count."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def is_listed(path):
+    """Unlike os.path.ismount, this also finds a dead FUSE mount. path has no spaces."""
+    with open("/proc/self/mounts") as table:
+        return any(line.split()[1] == str(path) for line in table)
+
+
+def check_stop(path, signum, *, is_busy=False):
+    """A stop signal unmounts, also while a process uses the mount, and stops the server."""
+    path.mkdir()
+    command = [sys.argv[1], "mount", path, "--server", "alpha", "stdio://", "--command"]
+    proc = subprocess.Popen([*command, *sys.argv[2:]], stderr=subprocess.PIPE, text=True)
+    await_mount(path, proc)
+    servers = list_children(proc.pid)
+    user = subprocess.Popen(["sleep", "30"], cwd=path / "tools") if is_busy else None
+    try:
+        proc.send_signal(signum)
+        _, stderr = proc.communicate(timeout=10)
+    finally:
+        for process in (proc, user):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
+    assert proc.returncode == 0, stderr
+    assert not is_listed(path)
+    assert servers and not any(map(is_running, servers))
+    assert "mcpfs: server alpha started\n" in stderr
+    assert f"mcpfs-fusefs: mounted at {path}\n" in stderr
+
+
+def check_startup_stop(path):
+    """A stop signal before the mount ends the startup and kills the server that it started."""
+    path.mkdir()
+    proc = subprocess.Popen([sys.argv[1], "mount", "stdio://", path, "--", "sleep", "60"])
+    deadline = time.monotonic() + 10
+    while not (servers := list_children(proc.pid)):
+        assert time.monotonic() < deadline, "the daemon did not start its server"
+        time.sleep(0.05)
+    proc.send_signal(signal.SIGTERM)
+    try:
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert not is_listed(path)
+    assert not any(map(is_running, servers))
+
+
 @contextlib.contextmanager
 def mounted(path, mount_args=(), server_args=(), *, named_servers=()):
     path.mkdir()
@@ -376,11 +448,7 @@ def mounted(path, mount_args=(), server_args=(), *, named_servers=()):
         command.extend(["stdio://", path, *mount_args, "--", *sys.argv[2:], *server_args])
     proc = subprocess.Popen(command)
     try:
-        deadline = time.monotonic() + 30
-        while not os.path.ismount(path):
-            if proc.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(f"mount failed, daemon exit {proc.poll()}")
-            time.sleep(0.05)
+        await_mount(path, proc)
         yield path
     finally:
         try:
@@ -426,6 +494,10 @@ def main():
             check_concurrent_requests(root, gate)
         with mounted(Path(tmp) / "merged", named_servers=("alpha", "tools")) as root:
             check_merged_catalog(root)
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            check_stop(Path(tmp) / f"stop-{signum.name}", signum)
+        check_stop(Path(tmp) / "stop-busy", signal.SIGTERM, is_busy=True)
+        check_startup_stop(Path(tmp) / "stop-startup")
 
 
 if __name__ == "__main__":
