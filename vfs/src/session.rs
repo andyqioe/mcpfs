@@ -384,6 +384,12 @@ pub(crate) async fn start_servers(
     // The merged tree records each backend by its position in the services slice.
     started.sort_unstable_by_key(|(index, _)| *index);
     failures.sort_unstable_by_key(|(index, _, _)| *index);
+    for name in started
+        .iter()
+        .filter_map(|(_, (name, _, _))| name.as_deref())
+    {
+        eprintln!("mcpfs: server {name} started");
+    }
     for (_, name, error) in &failures {
         let label = name.as_deref().unwrap_or("MCP server");
         eprintln!("mcpfs: server {label} failed to start (degraded): {error:#}");

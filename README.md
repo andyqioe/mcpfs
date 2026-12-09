@@ -36,7 +36,7 @@ mkdir -p /tmp/openai-docs
 target/release/mcpfs-fusefs mount https://developers.openai.com/mcp /tmp/openai-docs
 ```
 
-The mount runs in the foreground. In another terminal, read the tool's manual, run a search, and unmount it.
+The mount runs in the foreground. It logs to stderr when the mount is ready. In another terminal, read the tool's manual, run a search, and unmount it.
 
 ```bash
 ls /tmp/openai-docs/tools
@@ -47,6 +47,8 @@ fusermount3 -u -- /tmp/openai-docs
 ```
 
 This example uses the public documentation server. [OpenAI Docs MCP](https://developers.openai.com/learn/docs-mcp)
+
+To stop the mount from its own terminal, press Ctrl-C. SIGTERM and SIGHUP also stop it. On each of these signals, mcpfs unmounts, stops its servers, and exits with status 0. The unmount also works while a process uses the mount: that process then gets `ENOTCONN`. A signal before the mount is ready stops the servers that already started. SIGKILL cannot be caught. After SIGKILL, run `fusermount3 -u -z MOUNTPOINT` to remove the dead mount.
 
 | Server | Arguments after `mount` |
 | --- | --- |
@@ -74,7 +76,7 @@ Repeat `--server NAME URI` to add a server. Put its `--resource URI`, `--bearer-
 
 The example exposes `docs/tools/` and the namespaces provided by `local/`. The mount also provides merged `tools/`, `resources/`, and `skills/` directories wherever there are entries. Unique names keep their paths. If two servers both have a tool named `search`, the merged directory exposes `tools/docs:search` and `tools/local:search`. Resources collide at the same relative path. Skill directory collisions receive the prefix on the directory, so each skill keeps its own `SKILL.md` and supporting files. A server named `search`, `tools`, `resources`, or `skills` gets a `~server-` prefix on its top-level directory.
 
-By default, a named mount fails fast if any server fails to connect or finish discovery. Pass `--allow-partial-mount` before `--server` to keep healthy servers mounted when one or more siblings fail. Each failed server is logged to stderr and exposes a read-only `<server>/error.txt` file containing the startup error. If every server fails, the mount still fails.
+By default, a named mount fails fast if any server fails to connect or finish discovery. Pass `--allow-partial-mount` before `--server` to keep healthy servers mounted when one or more siblings fail. Each server that starts and each failed server is logged to stderr. A failed server exposes a read-only `<server>/error.txt` file containing the startup error. If every server fails, the mount still fails.
 
 ## Serve a virtio-fs share
 
