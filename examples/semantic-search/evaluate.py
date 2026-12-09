@@ -13,6 +13,8 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 METHODS = ("literal", "bm25", "semantic")
+# Flags of the mounted search for each method. BM25 runs here, not in the mount.
+SEARCH_FLAGS = {"literal": ["--tools"], "semantic": ["--semantic", "--tools", "--limit", "3"]}
 # Frozen alongside the queries. Use the same tokenizer for BM25 and overlap.
 STOP = set("""a an the and or but if so as at by for from in into of on onto to
 with without that than this these those it its is are am was were be been being
@@ -94,11 +96,11 @@ def check_mounted_catalog(search, catalog):
         raise ValueError("mounted search catalog differs from the names and descriptions in tools.json")
 
 
-def summarize(cases):
+def summarize(cases, methods):
     positive = [case for case in cases if case["expected"] is not None]
     negative = [case for case in cases if case["expected"] is None]
     summary = {"positive_count": len(positive), "negative_count": len(negative)}
-    for method in METHODS:
+    for method in methods:
         ranks = [case["results"][method]["target_rank"] for case in positive]
         empty = sum(not case["results"][method]["paths"] for case in negative)
         summary[method] = {
@@ -111,9 +113,7 @@ def summarize(cases):
     return summary
 
 
-def evaluate(mount):
-    tools_file = HERE / "tools.json"
-    cases_file = HERE / "queries.json"
+def evaluate(mount, tools_file, cases_file, methods):
     tools = json.loads(tools_file.read_text())
     queries = json.loads(cases_file.read_text())
     catalog = {"tools/" + tool["name"]: tool for tool in tools}
@@ -150,15 +150,14 @@ def evaluate(mount):
                 raise ValueError(f"verbatim query {q['id']} is absent from its target description")
 
         bm25_paths, bm25_scores = bm25.rank(terms)
-        paths = {
-            "literal": mounted_search(search, ["--tools"], query, catalog),
-            "bm25": bm25_paths,
-            "semantic": mounted_search(search, ["--semantic", "--tools", "--limit", "3"], query, catalog),
-        }
+        paths = {method: bm25_paths if method == "bm25"
+                 else mounted_search(search, SEARCH_FLAGS[method], query, catalog)
+                 for method in methods}
         results = {method: {"paths": hits, "target_rank": rank(hits, target),
                             "decoy_ranks": {p: rank(hits, p) for p in decoys}}
                    for method, hits in paths.items()}
-        results["bm25"]["scores"] = {p: round(bm25_scores[p], 6) for p in bm25_paths}
+        if "bm25" in results:
+            results["bm25"]["scores"] = {p: round(bm25_scores[p], 6) for p in bm25_paths}
         cases.append({**q, "all_word_count": len(tokenize(query)), "unique_content_terms": sorted(terms),
                       "target_overlap": target_overlap, "lexical_candidates": lexical_candidates,
                       "results": results})
@@ -173,8 +172,9 @@ def evaluate(mount):
             "scope": "Single relevant label per positive; null label means every returned path is a false positive. Semantic ranks are observed only through top 3.",
             "zero_overlap_positive_counts": {k: sum(o[k]["zero"] for o in positive_overlaps)
                                              for k in ("all_words", "content_words")},
-            "summary": summarize(cases),
-            "groups": {g: summarize([c for c in cases if c["group"] == g])
+            "methods": list(methods),
+            "summary": summarize(cases, methods),
+            "groups": {g: summarize([c for c in cases if c["group"] == g], methods)
                        for g in sorted({c["group"] for c in cases})},
             "cases": cases}
 
@@ -183,8 +183,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mount", type=Path, help="mounted catalog with the executable search entry")
     parser.add_argument("--output", type=Path, help="write JSON here (default: standard output)")
+    parser.add_argument("--tools", type=Path, default=HERE / "tools.json",
+                        help="catalog with the name and description of each mounted tool "
+                             "(default: tools.json here)")
+    parser.add_argument("--queries", type=Path, default=HERE / "queries.json",
+                        help="labeled requests (default: queries.json here)")
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS),
+                        help="rankers to run (default: all); semantic needs the E5 model")
     args = parser.parse_args()
-    report = json.dumps(evaluate(args.mount.resolve()), ensure_ascii=False, indent=2) + "\n"
+    methods = [m for m in METHODS if m in args.methods]
+    result = evaluate(args.mount.resolve(), args.tools, args.queries, methods)
+    report = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.write_text(report)
     else:
