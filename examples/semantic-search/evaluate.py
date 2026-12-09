@@ -13,8 +13,6 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 METHODS = ("literal", "bm25", "semantic")
-# Flags of the mounted search for each method. BM25 runs here, not in the mount.
-SEARCH_FLAGS = {"literal": ["--tools"], "semantic": ["--semantic", "--tools", "--limit", "3"]}
 # Frozen alongside the queries. Use the same tokenizer for BM25 and overlap.
 STOP = set("""a an the and or but if so as at by for from in into of on onto to
 with without that than this these those it its is are am was were be been being
@@ -150,14 +148,20 @@ def evaluate(mount, tools_file, cases_file, methods):
                 raise ValueError(f"verbatim query {q['id']} is absent from its target description")
 
         bm25_paths, bm25_scores = bm25.rank(terms)
-        paths = {method: bm25_paths if method == "bm25"
-                 else mounted_search(search, SEARCH_FLAGS[method], query, catalog)
-                 for method in methods}
-        results = {method: {"paths": hits, "target_rank": rank(hits, target),
-                            "decoy_ranks": {p: rank(hits, p) for p in decoys}}
-                   for method, hits in paths.items()}
-        if "bm25" in results:
-            results["bm25"]["scores"] = {p: round(bm25_scores[p], 6) for p in bm25_paths}
+        bm25_extra = {"scores": {p: round(bm25_scores[p], 6) for p in bm25_paths}}
+        # Each ranker gives its paths and extra fields. Only the selected rankers run.
+        # BM25 runs here, not in the mount.
+        rankers = {
+            "literal": lambda: (mounted_search(search, ["--tools"], query, catalog), {}),
+            "bm25": lambda: (bm25_paths, bm25_extra),
+            "semantic": lambda: (mounted_search(search, ["--semantic", "--tools", "--limit", "3"],
+                                                query, catalog), {}),
+        }
+        results = {}
+        for method in methods:
+            hits, extra = rankers[method]()
+            results[method] = {"paths": hits, "target_rank": rank(hits, target),
+                               "decoy_ranks": {p: rank(hits, p) for p in decoys}, **extra}
         cases.append({**q, "all_word_count": len(tokenize(query)), "unique_content_terms": sorted(terms),
                       "target_overlap": target_overlap, "lexical_candidates": lexical_candidates,
                       "results": results})
