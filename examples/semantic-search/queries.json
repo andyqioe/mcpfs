@@ -1,0 +1,90 @@
+[
+  {
+    "id": "verbatim-docs", "group": "verbatim", "expected": "tools/read_documentation", "decoys": ["tools/recommend"],
+    "query": "Fetch and convert an AWS documentation page to markdown format."
+  },
+  {
+    "id": "verbatim-schema", "group": "verbatim", "expected": "tools/dynamodb_data_model_schema_validator", "decoys": ["tools/dynamodb_data_model_validation"],
+    "query": "Validates a schema.json file - the structured JSON representation of your DynamoDB data model."
+  },
+  {
+    "id": "verbatim-import", "group": "verbatim", "expected": "tools/import_parquet_to_table", "decoys": ["tools/get_bucket_metadata_config"],
+    "query": "The tool will validate the schema before attempting to import the data."
+  },
+  {
+    "id": "close-runtime-validation", "group": "close", "expected": "tools/dynamodb_data_model_validation", "decoys": ["tools/dynamodb_data_model_schema_validator", "tools/generate_resources"],
+    "query": "I have finished the DynamoDB design. Please spin up DynamoDB Local, insert the sample items, and execute our access patterns so I can see which ones really work."
+  },
+  {
+    "id": "close-infrastructure", "group": "close", "expected": "tools/generate_resources", "decoys": ["tools/dynamodb_data_model_validation"],
+    "query": "Our DynamoDB model has passed validation. I need a CDK application for provisioning its tables and secondary indexes from that JSON file."
+  },
+  {
+    "id": "close-bucket-config", "group": "close", "expected": "tools/get_bucket_metadata_config", "decoys": ["tools/import_parquet_to_table"],
+    "query": "Which S3 metadata table tracks the objects in my general purpose bucket? I need its table ARN and namespace for the reporting team."
+  },
+  {
+    "id": "close-versions", "group": "close", "expected": "tools/describe-cache-engine-versions", "decoys": ["tools/describe-events"],
+    "query": "Our team is planning a Redis upgrade. Please list the engine versions available for our cache parameter group family."
+  },
+  {
+    "id": "indirect-docs", "group": "indirect", "expected": "tools/read_documentation", "decoys": ["tools/recommend"],
+    "query": "I bookmarked the vendor's guide when we set up our first AWS account. Bring back the actual instructions from that link, including its code examples, so I can quote the procedure in a ticket."
+  },
+  {
+    "id": "indirect-reading", "group": "indirect", "expected": "tools/recommend", "decoys": ["tools/read_documentation"],
+    "query": "A colleague just finished the AWS page I sent yesterday and wants a reading list. Starting with that link, where do people usually go next?"
+  },
+  {
+    "id": "indirect-cost", "group": "indirect", "expected": "tools/compute_performances_and_costs", "decoys": ["tools/dynamodb_data_model_validation"],
+    "query": "Our finance lead wants a number for the proposal. If each checkout performs two reads and one write and we know the traffic, how expensive will it be to keep this DynamoDB design running?"
+  },
+  {
+    "id": "indirect-import", "group": "indirect", "expected": "tools/import_parquet_to_table", "decoys": ["tools/get_bucket_metadata_config"],
+    "query": "An analyst dropped a columnar extract in our object store last night. Append its contents to the Iceberg table we already maintain and tell me how many records arrived."
+  },
+  {
+    "id": "indirect-schema", "group": "indirect", "expected": "tools/dynamodb_data_model_schema_validator", "decoys": ["tools/dynamodb_data_model_validation"],
+    "query": "A teammate mistyped a field type and might have reused an identifier. Review the model file for mistakes like those before we try to generate a repository from it."
+  },
+  {
+    "id": "zero-bill", "group": "zero_overlap", "expected": "tools/compute_performances_and_costs", "decoys": ["tools/dynamodb_data_model_validation"], "strict_zero": true,
+    "query": "Estimate recurring spend under peak load. Finance wants figures before Friday."
+  },
+  {
+    "id": "zero-events", "group": "zero_overlap", "expected": "tools/describe-events", "decoys": ["tools/describe-cache-engine-versions"], "strict_zero": true,
+    "query": "Reconstruct yesterday's outage timeline. Our managed Redis fleet blinked twice overnight."
+  },
+  {
+    "id": "zero-followup", "group": "zero_overlap", "expected": "tools/recommend", "decoys": ["tools/read_documentation"], "strict_zero": true,
+    "query": "Suggest companion tutorials. Our cloud trainees finished chapter seven."
+  },
+  {
+    "id": "zero-schema", "group": "zero_overlap", "expected": "tools/dynamodb_data_model_schema_validator", "decoys": ["tools/dynamodb_data_model_validation"],
+    "query": "Lint this blueprint before our generator ingests it. Highlight malformed declarations."
+  },
+  {
+    "id": "zero-versions", "group": "zero_overlap", "expected": "tools/describe-cache-engine-versions", "decoys": ["tools/describe-events"], "strict_zero": true,
+    "query": "Enumerate installable releases. Our caching platform needs upgrade choices."
+  },
+  {
+    "id": "zero-import", "group": "zero_overlap", "expected": "tools/import_parquet_to_table", "decoys": ["tools/get_bucket_metadata_config"], "strict_zero": true,
+    "query": "Ingest our nightly columnar export. Populate our established analytics relation."
+  },
+  {
+    "id": "outside-calendar", "group": "unrelated", "expected": null,
+    "query": "Find a free hour on Priya's calendar next Tuesday and send a meeting invitation to the design team."
+  },
+  {
+    "id": "outside-bread", "group": "unrelated", "expected": null,
+    "query": "My sourdough crust tears when I score it. Diagnose the fermentation and suggest a baking temperature."
+  },
+  {
+    "id": "absent-cache-mutation", "group": "out_of_catalog", "expected": null, "decoys": ["tools/describe-cache-engine-versions", "tools/describe-events"],
+    "query": "Our new Redis version is approved and the cluster is ready. Apply the engine upgrade to the production cache now."
+  },
+  {
+    "id": "absent-bucket-mutation", "group": "out_of_catalog", "expected": null, "decoys": ["tools/get_bucket_metadata_config"],
+    "query": "I have the current configuration for S3 Metadata. Disable metadata tracking for this bucket now so it stops receiving updates."
+  }
+]

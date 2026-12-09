@@ -5,7 +5,8 @@ use anyhow::{Result, bail};
 
 const USAGE: &str = "\
 mcpfs invoke TOOL_PATH [--pretty] [JSON_OBJECT | -]
-mcpfs search SEARCH_SCRIPT [--tools] [--resources] [--skills] QUERY";
+mcpfs search SEARCH_SCRIPT [--tools] [--resources] [--skills] QUERY
+mcpfs search SEARCH_SCRIPT --semantic [--tools] [--limit N] [--min-score SCORE] QUERY";
 
 /// Run the helper commands used by generated tool and search scripts.
 pub fn run_helper(args: &[OsString]) -> Result<bool> {

@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
+use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -10,7 +11,9 @@ use crate::catalog_budget::CatalogBudget;
 use crate::tree::{DESCRIPTION, Entry, FRONTMATTER, NAME, NAMESPACES, ROOT, Tree, URI};
 
 const USAGE: &str = "Usage: search [--tools] [--resources] [--skills] [--] QUERY\n\
-Search names and descriptions for a case-insensitive literal substring.\n\
+       search --semantic [--tools] [--limit N] [--min-score SCORE] [--] QUERY\n\
+The default matches a case-insensitive literal substring in names and descriptions.\n\
+Semantic search ranks tools by relevance (default 3, maximum 50).\n\
 Print matching paths relative to the mount root.";
 
 const ROW: &str = "#[";
@@ -119,8 +122,12 @@ pub(crate) fn script(executable: &Path, tree: &Tree, budget: &CatalogBudget) -> 
 pub fn run(script: &Path, args: &[OsString]) -> Result<bool> {
     let mut scopes = [false; NAMESPACES.len()];
     let mut query = None;
+    let mut semantic = false;
+    let mut limit = None;
+    let mut min_score = None;
     let mut options = true;
-    for arg in args {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         let arg = arg.to_str().context("search arguments must be UTF-8")?;
         if options {
             match arg {
@@ -130,6 +137,33 @@ pub fn run(script: &Path, args: &[OsString]) -> Result<bool> {
                 }
                 "--" => {
                     options = false;
+                    continue;
+                }
+                "--semantic" => {
+                    semantic = true;
+                    continue;
+                }
+                "--limit" => {
+                    let n = args
+                        .next()
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| s.parse::<u8>().ok());
+                    limit = Some(
+                        n.filter(|n| (1..=50).contains(n))
+                            .context("--limit expects 1 to 50")?,
+                    );
+                    continue;
+                }
+                "--min-score" => {
+                    let score = args
+                        .next()
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| s.parse::<f64>().ok());
+                    min_score = Some(
+                        score
+                            .filter(|s| (-1.0..=1.0).contains(s))
+                            .context("--min-score expects a number from -1 to 1")?,
+                    );
                     continue;
                 }
                 _ => {}
@@ -146,10 +180,35 @@ pub fn run(script: &Path, args: &[OsString]) -> Result<bool> {
         }
         ensure!(query.replace(arg).is_none(), "{USAGE}");
     }
-    let query = query
-        .filter(|query| !query.is_empty())
-        .context(USAGE)?
-        .to_lowercase();
+    let query = query.filter(|query| !query.is_empty()).context(USAGE)?;
+    if semantic {
+        ensure!(
+            !NAMESPACES
+                .iter()
+                .zip(scopes)
+                .any(|(name, enabled)| enabled && *name != "tools"),
+            "--semantic supports tool search only"
+        );
+        let python = std::env::var_os("MCPFS_SEMANTIC_PYTHON").unwrap_or_else(|| "python3".into());
+        let mut ranker = Command::new(python);
+        ranker
+            .args(["-I", "-c", include_str!("semantic_search.py"), "--"])
+            .arg(script)
+            .arg(limit.unwrap_or(3).to_string())
+            .arg(query);
+        if let Some(score) = min_score {
+            ranker.arg(score.to_string());
+        }
+        return Ok(ranker
+            .status()
+            .context("starting semantic search Python interpreter")?
+            .success());
+    }
+    ensure!(
+        limit.is_none() && min_score.is_none(),
+        "--limit and --min-score require --semantic"
+    );
+    let query = query.to_lowercase();
     let mut catalog = BufReader::new(File::open(script).context("opening mounted search script")?);
     let mut out = BufWriter::new(io::stdout().lock());
     if !scopes.contains(&true) {

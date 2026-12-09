@@ -143,6 +143,8 @@ All servers in a mount share a 64 MiB catalog budget. Discovery estimates the si
 
 `search` matches a case-insensitive literal substring against names and advertised descriptions. It prints one path relative to the mount root per match. Scope flags can be combined, and the default searches all three namespaces. On a multi-server mount it prints paths from the merged views. Skills resolve to their `SKILL.md` files. Search reads the catalog snapshot locally, so it can run without making an MCP request. An empty result succeeds with no output.
 
+For natural-language tool discovery, the experimental `search --semantic --limit 3 "user request"` ranks tools from the same mounted catalog and prints their paths. The helper runs a local English embedding model. See the [setup and mocked-server experiment](examples/semantic-search/README.md) and the [measured comparison with literal search and BM25](examples/semantic-search/RESULTS.md).
+
 ### Tool arguments
 
 Each tool's embedded help is limited to 64 KiB. If detailed help exceeds the limit, `--help` shows a short usage message. Named options have a separate limit. If their table is too large, pass a JSON object as an argument or on stdin.
