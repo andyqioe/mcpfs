@@ -40,7 +40,7 @@ python3 examples/semantic-search/evaluate.py "$mount_dir" --output /tmp/mcpfs-se
 fusermount3 -u -- "$mount_dir"
 ```
 
-The evaluator submits the same request to literal and semantic search through the mount and also computes BM25 over the same names and descriptions. It records per-query candidates, target ranks, and overlap after splitting identifiers and case-folding. Related forms such as singulars and plurals count as distinct words. Both strict word overlap and overlap after dropping a fixed list of common words are reported.
+The evaluator submits the same request to literal and semantic search through the mount and also computes BM25 over the same names and descriptions. `--tools` and `--queries` select another catalog and request file in the same formats, and `--methods` selects the rankers, for example `--methods literal bm25` where the E5 model is not installed. It records per-query candidates, target ranks, and overlap after splitting identifiers and case-folding. Related forms such as singulars and plurals count as distinct words. Both strict word overlap and overlap after dropping a fixed list of common words are reported.
 
 ## Ranking and limits
 
